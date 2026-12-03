@@ -22,16 +22,45 @@ class LLMError(RuntimeError):
     pass
 
 
+# --------------------------------------------------------------------------
+# 断路器：LLM 网关连不上时，别让每个种子都去撞 180 秒超时
+#
+# 实测风险：AI 情报员有 30+ 个种子，每个种子一次 LLM 调用。如果网关不可用
+#（服务器 IP 被挡 / key 失效 / 服务方宕机），每次调用会一直等到超时，
+# 6 路并发也扛不住 —— CI 的 15 分钟上限会被拖爆，然后给用户发"执行失败"邮件。
+# 所以连续失败 N 次就把本轮 LLM 调用整体短路（失败的那几条照常跳过，不抛到外层）。
+# --------------------------------------------------------------------------
+_CONSECUTIVE_FAILS = 0
+
+
+def _reset_breaker() -> None:
+    global _CONSECUTIVE_FAILS
+    _CONSECUTIVE_FAILS = 0
+
+
+def _breaker_threshold(cfg: Dict[str, Any]) -> int:
+    try:
+        return int(cfg.get("llm_max_consecutive_errors", 4))
+    except (TypeError, ValueError):
+        return 4
+
+
 def chat(
     messages: List[Dict[str, str]],
     cfg: Dict[str, Any],
     max_tokens: Optional[int] = None,
     temperature: float = 0.3,
-    timeout: int = 180,
+    timeout: Optional[int] = None,
 ) -> str:
+    global _CONSECUTIVE_FAILS
     api_key = (cfg.get("llm_api_key") or "").strip()
     if not api_key:
         raise LLMError("未配置 llm_api_key")
+    if _CONSECUTIVE_FAILS >= _breaker_threshold(cfg):
+        raise LLMError(
+            f"LLM 连续失败 {_CONSECUTIVE_FAILS} 次，已短路本轮剩余调用"
+            "（检查 llm_base_url / llm_api_key / 网络）"
+        )
     base = (cfg.get("llm_base_url") or "https://api.deepseek.com").rstrip("/")
     model = cfg.get("llm_model") or "deepseek-flash"
     payload = {
@@ -42,15 +71,23 @@ def chat(
         "stream": False,
     }
     url = f"{base}/chat/completions"
-    status, raw, _hdrs = http.post(
-        url,
-        data=json.dumps(payload, ensure_ascii=False),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-        timeout=timeout,
-        retries=1,  # LLM 接口偶发 5xx/超时很常见，幂等推理请求可安全重试
-    )
-    if status != 200:
-        raise LLMError(f"LLM 接口错误 {status}: {raw.decode('utf-8', 'ignore')[:300]}")
+    try:
+        status, raw, _hdrs = http.post(
+            url,
+            data=json.dumps(payload, ensure_ascii=False),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            timeout=timeout or int(cfg.get("llm_timeout", 60)),
+            retries=1,  # LLM 接口偶发 5xx/超时很常见，幂等推理请求可安全重试
+        )
+        if status != 200:
+            _CONSECUTIVE_FAILS += 1
+            raise LLMError(f"LLM 接口错误 {status}: {raw.decode('utf-8', 'ignore')[:300]}")
+    except LLMError:
+        raise
+    except Exception as e:  # noqa: BLE001  网络/超时
+        _CONSECUTIVE_FAILS += 1
+        raise LLMError(f"LLM 调用失败（{type(e).__name__}）: {str(e)[:200]}") from e
+    _CONSECUTIVE_FAILS = 0
     data = json.loads(raw.decode("utf-8", "ignore"))
     try:
         choice = data["choices"][0]

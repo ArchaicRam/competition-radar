@@ -28,6 +28,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "llm_base_url": "https://tokenrhythm.studio/v1",
     "llm_model": "deepseek-flash",
     "llm_max_tokens": 1200,
+    # 单次 LLM 调用超时 / 连续失败多少次后短路本轮剩余调用
+    # （网关挂掉时防止 30+ 个种子逐个等到超时，把 CI 15 分钟上限拖爆）
+    "llm_timeout": 60,
+    "llm_max_consecutive_errors": 4,
     "ai_discover": True,
     "ai_digest": True,
     # 官网抓不到正文的重点赛事，让 LLM 回忆官网、代码验活后补一条"指路行"

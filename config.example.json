@@ -182,5 +182,7 @@
   ],
   "only_major": true,
   "ai_research_max": 8,
-  "exclude_graduate": true
+  "exclude_graduate": true,
+  "llm_timeout": 60,
+  "llm_max_consecutive_errors": 4
 }
