@@ -35,10 +35,16 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # 点名要盯的重点赛事（官网是 SPA / 被反爬挡住的那些）；
     # url 是"官网兜底"——LLM 给的链接验不过时，退回这个已知官网。
     "watch_competitions": [
-        {"name": "全国先进计算技术创新大赛", "url": "http://ac-innovation.com/"},
+        {
+            "name": "全国先进计算技术创新大赛",
+            "url": "http://ac-innovation.com/",
+            "organizer": "中国信息通信研究院",
+        },
     ],
     # 只把"官方认证 / 部委支持 / 行业认可度高"的重点赛事放进表（剔除小项目赛）
     "only_major": True,
+    # 只对研究生/硕博开放的赛事不进表（本科社团用不上）
+    "exclude_graduate": True,
     "seed_sources": [
         # 教育部/高教学会目录内的官方赛事官网（权威、优先）
         {"name": "中国国际大学生创新大赛", "url": "https://cy.ncss.cn/"},

@@ -210,6 +210,7 @@ def discover(seed_sources: List[Dict[str, str]], cfg: Dict[str, Any]) -> List[Co
     # 抓不到正文的种子：官网是 SPA / 被反爬挡了 → 交给 ai_research 让 LLM 补查
     unreachable: List[str] = []
     fallback_urls: Dict[str, str] = {}
+    known_orgs: Dict[str, str] = {}
     for (name, url), (comps, ok) in zip(tasks, results):
         out.extend(comps)
         if not ok:
@@ -255,10 +256,12 @@ def discover(seed_sources: List[Dict[str, str]], cfg: Dict[str, Any]) -> List[Co
                     names.append(str(w["name"]))
                     if w.get("url"):
                         fallback_urls[str(w["name"])] = str(w["url"])
+                    if w.get("organizer"):
+                        known_orgs[str(w["name"])] = str(w["organizer"])
             names.extend(unreachable)
             if names:
                 out.extend(research(names, cfg, existing=[c.title for c in out],
-                                    fallback_urls=fallback_urls))
+                                    fallback_urls=fallback_urls, known_orgs=known_orgs))
         except Exception as e:  # noqa: BLE001
             log.warning("AI 补查失败（不影响其它条目）: %s", e)
     return out
@@ -390,10 +393,16 @@ def _to_competition(it: dict, page_url: str, site: str, anchors: List[tuple] = N
     if rating == "低":
         return None
     # 报名链接：优先锚点匹配（页面内真实链接）> LLM 给的链接 > 页面本身
+    # 但锚点匹配会把"直播回放""聚合站首页"当成报名入口（实测：软件杯指到
+    # wx.vzan.com 的直播回放、三创赛指到 52jingsai 首页），所以匹配到的链接
+    # 还要过一道 _link_acceptable，不合格就退回页面本身。
     link = _match_anchor(title, anchors or [], page_url)
+    if link and not _link_acceptable(link, page_url):
+        log.info("[AI] 链接不合格已丢弃（%s）: %s", title[:24], link)
+        link = ""
     if not link:
         llm_url = clean_text(it.get("url"))
-        link = llm_url if llm_url.startswith("http") else page_url
+        link = llm_url if (llm_url.startswith("http") and _link_acceptable(llm_url, page_url)) else page_url
     key = hashlib.md5(f"{title}|{page_url}".encode("utf-8")).hexdigest()[:12]
     return Competition(
         key=f"ai:{key}",
@@ -408,6 +417,42 @@ def _to_competition(it: dict, page_url: str, site: str, anchors: List[tuple] = N
         enabled_date="",
         rating=rating,
     )
+
+
+# 明显不是"报名入口"的链接：直播/视频回放站、以及路径里带 video/live/play 的页面。
+# 实测：中国软件杯被锚点匹配到 wx.vzan.com 的直播回放，服务外包被匹配到 /video/play/…
+_BAD_LINK_HOSTS = (
+    "wx.vzan.com", "v.qq.com", "v.youku.com", "bilibili.com", "youtube.com",
+    "douyin.com", "ixigua.com", "huya.com", "douyu.com",
+)
+_BAD_LINK_PATH = re.compile(r"/(?:video|live|player|play|minivideo|vod|media|share)/", re.I)
+
+
+def _link_acceptable(url: str, page_url: str = "") -> bool:
+    """这个链接能不能当"报名入口"。
+
+    拦两类（都是实测踩过的坑）：
+      1. 直播/视频/回放站，或路径里带 video/live/play 的；
+      2. 聚合站首页（把"我爱竞赛网首页"当报名链接毫无意义）。
+    刻意**不拦**"跨域根路径"：gd.moocollege.com 这种正是光电设计竞赛的官方报名平台，
+    按域名猜反而会丢掉正确链接。
+    """
+    if not url or not url.lower().startswith(("http://", "https://")):
+        return False
+    from urllib.parse import urlparse
+
+    p = urlparse(url)
+    host = (p.netloc or "").lower().replace("www.", "", 1)
+    if not host:
+        return False
+    if any(b in host for b in _BAD_LINK_HOSTS):
+        return False
+    if _BAD_LINK_PATH.search(p.path or ""):
+        return False
+    is_root = not (p.path or "").strip("/")
+    if is_root and any(a in host for a in _AGGREGATOR_HOSTS):
+        return False
+    return True
 
 
 def _is_better_link(new_url: str, old_url: str) -> bool:

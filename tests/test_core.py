@@ -551,6 +551,37 @@ def test_academic_eval_filter():
     assert is_competition("第十八届蓝桥杯全国大学生软件和信息技术大赛")
 
 
+def test_collection_graduate_series_filters():
+    """征集公告 / 研究生赛 / 平台系列活动 都不该进表。"""
+    from src.official import is_competition, is_graduate_only, is_major
+    from src.ai_discover import _link_acceptable
+
+    # 征集类公告：是"征赛题/征项目"的通知，不是赛事本体
+    assert not is_competition("第十八届中国大学生服务外包创新创业大赛赛题征集（含D赛道征集及招标）")
+    assert not is_competition("第十一届“创客中国”…创新创业大赛（参赛项目征集）")
+    # 正常赛事不受影响
+    assert is_competition("第十九届“挑战杯”竞赛“揭榜挂帅”专项赛（擂台赛）")
+    assert is_competition("第十八届蓝桥杯全国大学生软件和信息技术大赛")
+
+    # 只招研究生的赛
+    assert is_graduate_only("中国研究生网络安全创新大赛")
+    assert is_graduate_only("中国研究生机器人创新设计大赛")
+    assert not is_graduate_only("中国国际大学生创新大赛（2026）")
+    assert not is_graduate_only("全国大学生数学建模竞赛（研究生组）")
+
+    # 平台自营赛也要"像一场赛"：天池「Q力星期四」是系列活动
+    assert not is_major("Q力星期四", "", "tianchi", "")
+    assert is_major("2026 Qoder 高校创造力大赛", "", "tianchi", "")
+    assert is_major("第二届国际工程智能大赛-工程智能图模CAD+赛道", "", "tianchi", "")
+
+    # 报名链接：直播回放/聚合站首页不能当报名入口
+    assert not _link_acceptable("https://www.52jingsai.com/", "https://www.52jingsai.com/")
+    assert not _link_acceptable("https://wx.vzan.com/live/minivideo-487222", "https://www.cnsoftbei.com/")
+    assert not _link_acceptable("http://www.fwwb.org.cn/video/play/7e4c", "http://www.fwwb.org.cn/")
+    assert _link_acceptable("http://univ.ciciec.com/index.jsp", "http://univ.ciciec.com/")
+    assert _link_acceptable("https://gd.moocollege.com/", "https://www.52jingsai.com/")
+
+
 def test_build_site():
     import subprocess
 

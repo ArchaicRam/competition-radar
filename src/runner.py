@@ -375,6 +375,21 @@ def _drop_minor(
     return kept, dropped
 
 
+def _drop_graduate(
+    comps: List[Competition],
+) -> Tuple[List[Competition], List[Tuple[Competition, str]]]:
+    """剔除只对研究生/硕博开放的赛事（本科社团报不了）。"""
+    kept: List[Competition] = []
+    dropped: List[Tuple[Competition, str]] = []
+    for c in comps:
+        if official.is_graduate_only(c.title):
+            dropped.append((c, "仅限研究生/硕博"))
+            log.warning("研究生赛事拦截: %s", c.title)
+        else:
+            kept.append(c)
+    return kept, dropped
+
+
 def _parse_dt(s: str) -> Optional[datetime]:
     s = (s or "").strip()
     if not s:
@@ -423,6 +438,11 @@ def postprocess(
     if config.get("only_major", True):
         comps, minor_dropped = _drop_minor(comps)
         dropped.extend(minor_dropped)
+
+    # 只对研究生开放的赛事（本科社团用不上）
+    if config.get("exclude_graduate", True):
+        comps, grad_dropped = _drop_graduate(comps)
+        dropped.extend(grad_dropped)
 
     # 官方赛事不许用"往届月份"编日期。查不到就写"未公布"，再靠 jwc/官网源补真值。
     # 原实现用 schedules.enrich_official 按月推算"预计X月启动报名"，会被下游渲染成
@@ -497,6 +517,12 @@ def _fill_deadline_kind(comps: List[Competition]) -> List[Competition]:
             c.deadline_kind = _PLATFORM_DEADLINE_KIND.get(c.platform or "", "报名截止")
         else:
             c.deadline_kind = "未公布"
+            # 没有截止日期的行（AI 发现/AI 补查的官网类）在"依据"列留一句提示，
+            # 免得看表的人以为"未公布"就是没在办
+            note = "报名时间未公布，请以官网为准"
+            ev = (c.evidence_url or "").strip()
+            if note not in ev:
+                c.evidence_url = f"{ev}；{note}" if ev else note
     return comps
 
 

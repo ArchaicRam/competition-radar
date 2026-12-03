@@ -55,6 +55,8 @@ _NATIONAL_AUTHORITY = (
     "国务院", "中央统战部", "中国科学院", "中国工程院",
     "中国社会科学院", "全国学联", "国家自然科学基金",
     "教育部高等教育司", "教育部高等教育司", "教育部学位与研究生教育发展中心",
+    # 部委直属研究院（全国先进计算技术创新大赛、新绿杯等由信通院主办）
+    "中国信息通信研究院", "中国信通院",
 )
 
 # 省级：中
@@ -283,15 +285,41 @@ _ACADEMIC_EVAL_RE = re.compile(
     r"评测|打榜|(?<![A-Za-z])(CCKS|CCL|Eval)(?![A-Za-z])", re.I
 )
 
+# 征集类公告：是"征集赛题/征集项目"的通知，不是赛事本体。
+# 实测：「第十八届中国大学生服务外包创新创业大赛赛题征集」「第十一届创客中国…（参赛项目征集）」
+# 占了两行，点进去是通知/招标，不是能报名的比赛。
+_COLLECTION_NOTICE_RE = re.compile(
+    r"(赛题|命题|题目|项目|案例)\s*征集|征集(公告|通知|启事)|招标|征集承办|选题征集"
+)
+
+# 只对研究生开放的赛事（本科社团用不上）
+_GRAD_ONLY_RE = re.compile(r"研究生|硕士|博士")
+
+
+def is_graduate_only(title: str = "") -> bool:
+    """是不是只对研究生/硕博开放（本科社团用不上）。
+
+    判定：标题含"研究生/硕士/博士"，且**没有**写"大学生/本科生/本专科/高校学生"
+    （"全国大学生XX大赛（研究生组）"这种本科也能报，不算）。
+    """
+    t = title or ""
+    if not _GRAD_ONLY_RE.search(t):
+        return False
+    if any(k in t for k in ("本科生", "本专科", "大学生", "高校学生")):
+        return False
+    return True
+
 
 def is_competition(title: str = "") -> bool:
-    """标题看起来是不是一场竞赛（而非测评/考试/认证/培训/学术评测任务）。"""
+    """标题看起来是不是一场竞赛（而非测评/考试/认证/培训/学术评测/征集公告）。"""
     t = title or ""
     if any(k in t for k in _NON_COMPETITION_KEYS):
         return False
     if "考试" in t and "竞赛" not in t:
         return False
     if _ACADEMIC_EVAL_RE.search(t):
+        return False
+    if _COLLECTION_NOTICE_RE.search(t):
         return False
     return True
 
@@ -748,7 +776,21 @@ def is_major(title: str = "", organizer: str = "", platform: str = "", rating: s
         return True
     if any(k in o or k in t for k in _MAJOR_COMPANIES):
         return True
-    return (platform or "").split("·")[0] in _MAJOR_PLATFORMS
+    # 专项赛/子赛道：标题或主办方带这些品牌词的一律算重点
+    # （"挑战杯'揭榜挂帅'专项赛"标题里没有"全国"字样，靠目录匹配命中不了）
+    if any(k in t for k in ("揭榜挂帅", "互联网+")):
+        return True
+    if "挑战杯" in o:
+        return True
+    # AI 补查出来的行都是"重点赛事官网抓不到正文"的那批（种子源 + watch 名单），
+    # 本身就是重点赛事，不应再按主办方字段筛掉（很多 SPA 页面拿不到主办方）
+    if (platform or "").startswith("AI补查"):
+        return True
+    base = (platform or "").split("·")[0]
+    if base in _MAJOR_PLATFORMS:
+        # 平台自营赛也要"像一场赛"：天池上的「Q力星期四」是系列活动，不是赛事
+        return any(k in t for k in ("赛", "竞赛", "挑战"))
+    return False
 
 
 # ==========================================================================

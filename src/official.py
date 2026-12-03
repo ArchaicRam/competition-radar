@@ -437,6 +437,11 @@ def is_major(title="", organizer="", platform="", rating=""):
     return _reg.is_major(title or "", organizer or "", platform or "", rating or "")
 
 
+def is_graduate_only(title=""):
+    """是不是只对研究生/硕博开放（本科社团用不上）。"""
+    return _reg.is_graduate_only(title or "")
+
+
 def catalog_id(title, organizer=""):
     """权威目录里的赛事 id，用于把子赛道折叠到父赛事。"""
     return _reg.catalog_id(title or "", organizer or "")

@@ -61,29 +61,45 @@ def _name_tokens(name: str) -> List[str]:
     return toks
 
 
-def _verify_url(url: str, name: str, timeout: int = 25) -> bool:
-    """验真：URL 活得下来，且页面里确实提到这项赛事。"""
+def _verify_url(url: str, name: str, timeout: int = 25):
+    """验真：URL 活得下来，且页面里确实提到这项赛事。返回 (是否通过, 页面文本)。"""
     if not url.lower().startswith(("http://", "https://")):
-        return False
+        return False, ""
     try:
         status, raw, _h = http.get(url, timeout=timeout)
     except Exception as e:  # noqa: BLE001
         log.info("[AI补查] %s 链接不可达（%s）: %s", name, type(e).__name__, url)
-        return False
+        return False, ""
     if status != 200:
-        return False
+        return False, ""
     html = raw.decode("utf-8", "ignore")
     text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
     text = re.sub(r"(?s)<[^>]+>", " ", text)
-    if len(text.strip()) < 40 and "title" in html.lower():
-        pass  # SPA 只有 <title> 也算（下面按关键词判）
     for tok in _name_tokens(name):
         if tok and tok in text:
+            return True, text
+    return False, text
+
+
+def _org_verifiable(org: str, page_text: str) -> bool:
+    """主办方是不是能在官网页面里找到——找不到就当 AI 猜的，不写进表。
+
+    实测教训：LLM 给"全国先进计算技术创新大赛"编了一串主办单位
+    （工信部产业发展促进中心、电子技术标准化研究院…），跟真实主办方（中国信通院）不符。
+    宁可主办方留空，也不能让表里出现错的主办方。
+    """
+    o = (org or "").strip()
+    if not o:
+        return False
+    for part in re.split(r"[、，,/；;]|等|及", o):
+        part = part.strip()
+        if len(part) >= 4 and part in page_text:
             return True
     return False
 
 
-def _research_one(name: str, cfg: Dict[str, Any], fallback_url: str = "") -> Optional[Competition]:
+def _research_one(name: str, cfg: Dict[str, Any], fallback_url: str = "",
+                  known_org: str = "") -> Optional[Competition]:
     messages = [
         {"role": "system", "content": _PROMPT},
         {"role": "user", "content": f"赛事名称：{name}"},
@@ -110,15 +126,27 @@ def _research_one(name: str, cfg: Dict[str, Any], fallback_url: str = "") -> Opt
         return None
     # 先用 LLM 给的官网；验不过再退回"种子里配置的那个官网"
     # （种子 URL 本身就是我们认可的官网，只是页面抓不到正文而已）
-    if url and _verify_url(url, name):
-        used = url
-    elif fallback_url and _verify_url(fallback_url, name):
-        log.info("[AI补查] %s —— LLM 给的链接不可用，改用种子官网 %s", name, fallback_url)
-        used = fallback_url
-    else:
+    used, page_text = "", ""
+    if url:
+        ok, text = _verify_url(url, name)
+        if ok:
+            used, page_text = url, text
+    if not used and fallback_url:
+        ok, text = _verify_url(fallback_url, name)
+        if ok:
+            log.info("[AI补查] %s —— LLM 给的链接不可用，改用种子官网 %s", name, fallback_url)
+            used, page_text = fallback_url, text
+    if not used:
         log.warning("[AI补查] %s —— 没有可验活的官网（LLM=%s / 种子=%s），丢弃", name, url or "-", fallback_url or "-")
         return None
     note = clean_text(resp.get("note"))
+    # 主办方：config.watch_competitions 里人工写死的优先（可信）；
+    # 否则只有能在官网页面上找到才保留，找不到就当 AI 猜的，宁缺毋滥。
+    if known_org:
+        org = known_org
+    elif org and not _org_verifiable(org, page_text):
+        note = (note + "；" if note else "") + f"AI 推测主办方为「{org}」，未在官网核实，未填入"
+        org = ""
     log.info("[AI补查] %s → %s（已验活）", name, used)
     return Competition(
         key="aiwatch:" + hashlib.md5(name.encode("utf-8")).hexdigest()[:12],
@@ -147,6 +175,7 @@ def research(
     cfg: Dict[str, Any],
     existing: Optional[List[str]] = None,
     fallback_urls: Optional[Dict[str, str]] = None,
+    known_orgs: Optional[Dict[str, str]] = None,
 ) -> List[Competition]:
     """对一批"抓不到正文的赛事名"做 AI 补查，返回验真通过的条目。
 
@@ -181,7 +210,7 @@ def research(
 
     def _run(n: str) -> Optional[Competition]:
         try:
-            return _research_one(n, cfg, (fallback_urls or {}).get(n, ""))
+            return _research_one(n, cfg, (fallback_urls or {}).get(n, ""), (known_orgs or {}).get(n, ""))
         except Exception as e:  # noqa: BLE001
             log.warning("[AI补查] %s 失败: %s", n, e)
             return None
