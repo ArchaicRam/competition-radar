@@ -413,7 +413,8 @@ def test_sanitize():
     empty_c = Competition(key="x:3", title="", platform="tianchi")
     recruit = Competition(key="x:6", title="某大赛校园大使招募", platform="AI发现·示例")
     weak = Competition(key="x:7", title="全国大学生跨境电商专业能力大赛", platform="AI发现·示例")
-    kept, dropped = postprocess([good, undated, pending, dropped_c, empty_c, recruit, weak], {})
+    kept, dropped = postprocess([good, undated, pending, dropped_c, empty_c, recruit, weak],
+                                {"only_major": False})
     assert [c.key for c in kept] == ["x:1", "x:4", "x:5"]
     by_key = {c.key: c for c in kept}
     # 阶段硬性要求：绝不出现"待核实"/空值
@@ -454,6 +455,100 @@ def test_ai_stage_filter():
     # 乱值阶段不进入状态
     c3 = _to_competition({**base, "stage": "不知道"}, "https://x.example", "示例")
     assert c3 is not None and c3.status == ""
+
+
+def test_other_school_internal_filter():
+    """别人学校自己的校赛/校内选拔/考点预报名 → 不该进表（用户口径）。"""
+    from src.official import is_other_school_internal as bad
+    from src.runner import postprocess
+
+    # 实测漏网样例（线上飞书表 / state.json 里的真实标题）：全部要拦
+    assert bad("2027年美国大学生数学建模竞赛福州大学考点预报名（校内登记）", "", "", "saikr")
+    assert bad("启元人工智能大赛·北京大学校级分赛", "", "", "saikr")
+    assert bad("启元人工智能大赛·大连理工大学校级分赛", "", "", "saikr")
+    assert bad("江苏大学第三届大学生统计建模大赛", "", "", "jwc·江苏大学")
+    assert bad("2027年美国大学生数学建模竞赛（MCM/ICM）校内选拔赛", "", "", "jwc·湘潭大学")
+    assert bad("“正大杯”第十七届全国大学生市场调查与分析大赛校内选拔赛", "", "", "jwc·西北工业大学")
+    assert bad("2026年全国高等院校数智化企业经营沙盘大赛江苏大学校园赛", "", "", "jwc·江苏大学")
+
+    # 国赛/省赛/开放镜像赛：绝不能误杀
+    assert not bad("第三届全国先进计算技术创新大赛", "", "", "saikr")
+    assert not bad("第十八届蓝桥杯全国大学生软件和信息技术大赛", "", "", "jwc·湘潭大学")
+    assert not bad("2027年美国大学生数学建模竞赛", "", "", "saikr")
+    assert not bad("2026年TI杯山东省大学生电子设计竞赛", "", "", "jwc·山东大学")
+    # 牛客上的「XX大学程序设计竞赛（同步赛）」是全校/全网都能打的镜像赛
+    assert not bad("2026年海南大学程序设计竞赛（同步赛）", "", "", "nowcoder")
+    assert not bad("北京信息科技大学第十八届程序设计竞赛（校外同步赛）", "", "", "nowcoder")
+    # 武大教务处转发国赛 = 国赛情报，不是武大自己的校赛
+    assert not bad("武汉大学关于组织参加2026年高教社杯全国大学生数学建模竞赛", "", "", "jwc·武汉大学")
+
+    # 配置 own_school 后：本校校赛保留，外校照拦
+    assert not bad("江苏大学第三届大学生统计建模大赛", "", "江苏大学", "jwc·江苏大学")
+    assert bad("江苏大学第三届大学生统计建模大赛", "", "湘潭大学", "jwc·湘潭大学")
+    assert not bad("2027年美国大学生数学建模竞赛（MCM/ICM）校内选拔赛", "", "湘潭大学", "jwc·湘潭大学")
+
+    # 出表前真的被丢掉（postprocess 接线）
+    own = Competition(key="s:1", title="江苏大学第三届大学生统计建模大赛",
+                      platform="jwc·江苏大学")
+    other = Competition(key="s:2", title="启元人工智能大赛·北京大学校级分赛",
+                        platform="saikr", deadline=(date.today() + timedelta(days=20)).isoformat())
+    nat = Competition(key="s:3", title="全国大学生计算机设计大赛", platform="saikr",
+                      deadline=(date.today() + timedelta(days=20)).isoformat())
+    kept, dropped = postprocess([own, other, nat], {"own_school": ""})
+    assert [c.key for c in kept] == ["s:3"]
+    reasons = {c.key: r for c, r in dropped}
+    assert "外校校内赛" in reasons["s:1"] and "外校校内赛" in reasons["s:2"]
+    # 填了自己的学校 → 本校那条留下
+    kept2, _ = postprocess([own, other, nat], {"own_school": "江苏大学"})
+    assert {c.key for c in kept2} == {"s:1", "s:3"}
+
+
+def test_only_major_filter():
+    """小比赛（协会/研究会/报社办的项目赛）不进表；官方/部委/大厂赛保留。"""
+    from src.official import is_major
+    from src.runner import postprocess
+
+    # 保留：目录内、部委/信通院、权威学会、头部企业、平台自营赛
+    assert is_major("第十八届蓝桥杯全国大学生软件和信息技术大赛", "工业和信息化部人才交流中心", "jwc·湘潭大学")
+    assert is_major("全国先进计算技术创新大赛", "中国信息通信研究院", "AI补查")
+    assert is_major("鲲鹏创新大赛2026", "华为技术有限公司", "AI发现·鲲鹏创新大赛")
+    assert is_major("2026年全国大学生嵌入式芯片与系统设计竞赛", "中国电子教育学会", "AI发现·嵌入式芯片与系统设计竞赛")
+    assert is_major("2026 Qoder 高校创造力大赛", "", "tianchi")
+    assert is_major("强网杯全国网络安全挑战赛", "", "ctftime")
+
+    # 剔除：协会/研究会/报社/小公司办的项目赛、答题赛、个人办的 CTF
+    assert not is_major("2026第七届大学生算法挑战赛", "中国机电一体化技术应用协会", "saikr")
+    assert not is_major("第五届“数学周报”全国大学生数学建模大赛", "数学周报社", "saikr")
+    assert not is_major("2026年高校大学生“工创杯”人工智能知识大赛", "中国商业技师协会", "saikr")
+    assert not is_major("第四届大学生“中促杯”数据分析大赛", "华夏文化促进会文化产业工作委员会", "saikr")
+    assert not is_major("Leo's 20th Birthday Bash", "SanguineChameleon", "ctftime")
+    assert not is_major("小麦麦穗目标检测练手赛", "中国农业大学", "xfyun")   # 练手赛 → 低
+
+    # 出表接线：默认开 only_major，关掉就放行
+    minor = Competition(key="m:1", title="2026第七届大学生算法挑战赛",
+                        organizer="中国机电一体化技术应用协会", platform="saikr",
+                        deadline=(date.today() + timedelta(days=10)).isoformat())
+    major = Competition(key="m:2", title="全国大学生计算机设计大赛", platform="saikr",
+                        deadline=(date.today() + timedelta(days=10)).isoformat())
+    kept, dropped = postprocess([minor, major], {})
+    assert [c.key for c in kept] == ["m:2"]
+    assert "非重点赛事" in {c.key: r for c, r in dropped}["m:1"]
+    kept2, _ = postprocess([minor, major], {"only_major": False})
+    assert {c.key for c in kept2} == {"m:1", "m:2"}
+
+
+def test_academic_eval_filter():
+    """学术会议的评测/打榜任务不是比赛（CCKS/CCL/Eval 打榜赛）。"""
+    from src.official_registry import is_competition
+
+    assert not is_competition("2026CCKS系列赛")
+    assert not is_competition("2026CCL系列赛")
+    assert not is_competition("CCL25-Eval 打榜赛系列赛")
+    assert not is_competition("【打榜赛】CCL25-Eval 任务2：第三届汉语框架语义解析评测")
+    # 不能误伤：CCF 系列、英文 Evaluation、正常赛事名
+    assert is_competition("CCF大数据与计算智能大赛(BDCI)")
+    assert is_competition("Evaluation of Clinical Models Challenge")
+    assert is_competition("第十八届蓝桥杯全国大学生软件和信息技术大赛")
 
 
 def test_build_site():

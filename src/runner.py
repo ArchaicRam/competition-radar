@@ -336,6 +336,45 @@ def _why_bad(c: Competition) -> Optional[str]:
     return None
 
 
+def _drop_other_school(
+    comps: List[Competition], own_school: str = ""
+) -> Tuple[List[Competition], List[Tuple[Competition, str]]]:
+    """剔除"别人学校自己那一级"的赛事（校赛/校内选拔/考点预报名/校级分赛）。
+
+    判据见 official_registry.is_other_school_internal：具体校名 + 校内口径词，
+    或校名打头，或没有校名但口径写死是"校内"。
+    `own_school`（config.json）填了自己学校后，本校校赛会保留。
+    """
+    kept: List[Competition] = []
+    dropped: List[Tuple[Competition, str]] = []
+    for c in comps:
+        if official.is_other_school_internal(c.title, c.organizer, own_school, c.platform):
+            dropped.append((c, "外校校内赛（只有该校学生能报）"))
+            log.warning("外校校内赛拦截: [%s] %s", c.platform, c.title)
+        else:
+            kept.append(c)
+    return kept, dropped
+
+
+def _drop_minor(
+    comps: List[Competition],
+) -> Tuple[List[Competition], List[Tuple[Competition, str]]]:
+    """剔除"小比赛"：主办方是小协会/研究会/报社/公司，且不在权威目录、不含头部企业。
+
+    判定见 official_registry.is_major。用户口径：总览表只放官方认证、部委（尤其工信部）
+    支持、行业认可度高的赛；其余项目赛不进表（它们大多靠报名费活着，报了也没用）。
+    """
+    kept: List[Competition] = []
+    dropped: List[Tuple[Competition, str]] = []
+    for c in comps:
+        if official.is_major(c.title, c.organizer, c.platform, c.rating):
+            kept.append(c)
+        else:
+            dropped.append((c, "非重点赛事（主办方/规模不够）"))
+            log.warning("非重点赛事拦截: [%s] %s | 主办方=%s", c.platform, c.title, c.organizer or "-")
+    return kept, dropped
+
+
 def _parse_dt(s: str) -> Optional[datetime]:
     s = (s or "").strip()
     if not s:
@@ -373,6 +412,17 @@ def postprocess(
     comps, dropped = _sanitize(comps)
     for c, reason in dropped:
         log.warning("数据质量拦截: [%s] %s —— %s", c.platform, c.title, reason)
+
+    # 外校校内赛拦截：别人学校自己的校赛/校内选拔/考点预报名，只有那所学校的学生
+    # 能报，对别的学校是噪音。配置 own_school 后自己学校的会保留。
+    comps, school_dropped = _drop_other_school(comps, str(config.get("own_school") or ""))
+    dropped.extend(school_dropped)
+
+    # 小比赛拦截（默认开）：只留"官方认证 / 部委支持 / 行业认可度高"的重点赛事。
+    # 赛氪这类聚合站上大量"XX协会/XX研究会/XX报社"办的项目赛因此不进表。
+    if config.get("only_major", True):
+        comps, minor_dropped = _drop_minor(comps)
+        dropped.extend(minor_dropped)
 
     # 官方赛事不许用"往届月份"编日期。查不到就写"未公布"，再靠 jwc/官网源补真值。
     # 原实现用 schedules.enrich_official 按月推算"预计X月启动报名"，会被下游渲染成

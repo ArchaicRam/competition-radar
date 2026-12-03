@@ -20,13 +20,25 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "feishu_sheet_url": "",
     "site_url": "",
     "lark_profile": "jingsai",
+    # 自己学校的名字（如 "XX大学"）。留空 = 所有"校内赛/校级分赛/考点预报名"都剔除；
+    # 填了以后，本校的校赛/校内选拔会保留（那些对自己社团是要报名的）。
+    "own_school": "",
     "official_keywords": [],
     "llm_api_key": "",
-    "llm_base_url": "https://api.deepseek.com",
+    "llm_base_url": "https://tokenrhythm.studio/v1",
     "llm_model": "deepseek-flash",
     "llm_max_tokens": 1200,
     "ai_discover": True,
     "ai_digest": True,
+    # 官网抓不到正文的重点赛事，让 LLM 回忆官网、代码验活后补一条"指路行"
+    "ai_research": True,
+    # 点名要盯的重点赛事（官网是 SPA / 被反爬挡住的那些）；
+    # url 是"官网兜底"——LLM 给的链接验不过时，退回这个已知官网。
+    "watch_competitions": [
+        {"name": "全国先进计算技术创新大赛", "url": "http://ac-innovation.com/"},
+    ],
+    # 只把"官方认证 / 部委支持 / 行业认可度高"的重点赛事放进表（剔除小项目赛）
+    "only_major": True,
     "seed_sources": [
         # 教育部/高教学会目录内的官方赛事官网（权威、优先）
         {"name": "中国国际大学生创新大赛", "url": "https://cy.ncss.cn/"},
@@ -54,6 +66,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         {"name": "漏洞盒子", "url": "https://www.vulbox.com/"},
         # 聚合站 / 企业赛 / 高校教务处（可按需增删）
         {"name": "中国软件杯", "url": "https://www.cnsoftbei.com/"},
+        # 国产算力 / 芯片 / 系统类官网（先进计算大赛同类；官网可直接抓正文）
+        {"name": "集创赛", "url": "http://univ.ciciec.com/"},
+        {"name": "鲲鹏创新大赛", "url": "https://www.hikunpeng.com/developer/contests/kunpeng-competition2026"},
+        {"name": "嵌入式芯片与系统设计竞赛", "url": "http://www.socchina.net/news"},
+        {"name": "新绿杯", "url": "https://xinlv.caict.ac.cn/news.html"},
+        {"name": "创客中国", "url": "https://www.cnmaker.org.cn/"},
         {"name": "我爱竞赛网", "url": "https://www.52jingsai.com/"},
         {"name": "Biendata数据竞赛", "url": "https://www.biendata.xyz/"},
         {"name": "Coggle竞赛社区", "url": "https://www.coggle.club/"},

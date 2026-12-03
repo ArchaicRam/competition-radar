@@ -206,8 +206,15 @@ def discover(seed_sources: List[Dict[str, str]], cfg: Dict[str, Any]) -> List[Co
     if not tasks:
         return out
     with ThreadPoolExecutor(max_workers=6) as pool:
-        for comps in pool.map(_discover_one, [(name, url, cfg) for name, url in tasks]):
-            out.extend(comps)
+        results = list(pool.map(_discover_one, [(name, url, cfg) for name, url in tasks]))
+    # 抓不到正文的种子：官网是 SPA / 被反爬挡了 → 交给 ai_research 让 LLM 补查
+    unreachable: List[str] = []
+    fallback_urls: Dict[str, str] = {}
+    for (name, url), (comps, ok) in zip(tasks, results):
+        out.extend(comps)
+        if not ok:
+            unreachable.append(name)
+            fallback_urls[name] = url
 
     # 阶段核实：阶段不确定的条目抓详情页让 LLM 判断（页面写"已结束"的直接剔除）。
     # 这是防"早结束的比赛还躺在表里"的关键环节——列表页文本里通常没有逐条的阶段信息
@@ -215,6 +222,11 @@ def discover(seed_sources: List[Dict[str, str]], cfg: Dict[str, Any]) -> List[Co
     def _needs_verify(c: Competition) -> bool:
         if not (c.url or "").startswith("http"):
             return False
+        # 没抓到大截止日期 → 读详情页补 deadline / 官网链接。
+        # 新增的官网类种子（集创赛、鲲鹏、嵌入式竞赛…）首页通常只写"报名中"，
+        # 截止日期在详情页里；不补就会出现一堆"截止：未公布"的行。
+        if not (c.deadline or "").strip():
+            return True
         if not (c.status or "").strip():
             return True
         host = (urlparse(c.url).netloc or "").lower()
@@ -228,6 +240,27 @@ def discover(seed_sources: List[Dict[str, str]], cfg: Dict[str, Any]) -> List[Co
         gone = {id(c) for c in results if c is None}
         out = [c for c in out if id(c) not in gone]
         log.info("AI 阶段核实完成：剔除 %d 条，剩余 %d 条", len(gone), len(out))
+
+    # AI 补查：官网是 SPA / 被反爬挡住的重点赛事，让 LLM 回忆官网，再由代码验活。
+    # 抓不到正文的种子 + config.watch_competitions 里点名要盯的赛事。
+    if cfg.get("ai_research", True):
+        try:
+            from .ai_research import research
+
+            names: List[str] = []
+            for w in cfg.get("watch_competitions") or []:
+                if isinstance(w, str):
+                    names.append(w)
+                elif isinstance(w, dict) and w.get("name"):
+                    names.append(str(w["name"]))
+                    if w.get("url"):
+                        fallback_urls[str(w["name"])] = str(w["url"])
+            names.extend(unreachable)
+            if names:
+                out.extend(research(names, cfg, existing=[c.title for c in out],
+                                    fallback_urls=fallback_urls))
+        except Exception as e:  # noqa: BLE001
+            log.warning("AI 补查失败（不影响其它条目）: %s", e)
     return out
 
 
@@ -252,7 +285,9 @@ def _verify_one(task: tuple) -> Optional[Competition]:
             cfg,
             # 不能给太小：deepseek-flash 是推理模型，max_tokens=300 时思维链
             # （实测 500~1100 字）会把额度吃光，content 返回空串 → 核实全部失败。
-            max_tokens=int(cfg.get("llm_max_tokens_verify", 2000)),
+            # 实测再调大：详情页信息多时思维链能到 7000+ 字，2000 会截断，
+            # 结果是"核实失败→保留原样"，deadline 补不上。
+            max_tokens=int(cfg.get("llm_max_tokens_verify", 6000)),
         )
         stage = str(resp.get("stage") or "").strip() if isinstance(resp, dict) else ""
         dl = normalize_date(resp.get("deadline")) if isinstance(resp, dict) else ""
@@ -275,18 +310,19 @@ def _verify_one(task: tuple) -> Optional[Competition]:
         return comp
 
 
-def _discover_one(task: tuple) -> List[Competition]:
+def _discover_one(task: tuple):
+    """抓一个种子页并提炼。返回 (比赛列表, 是否抓到可用正文)。"""
     name, url, cfg = task
     timeout = int(cfg.get("http_timeout", 30))
     try:
         status, raw, _ = http.get(url, timeout=timeout)
         if status != 200:
             log.warning("[AI:%s] 抓取失败 status=%s", name, status)
-            return []
+            return [], False
         text, anchors = extract_page(raw)
         if len(text) < 80:
             log.warning("[AI:%s] 页面文本过短(%d)，跳过", name, len(text))
-            return []
+            return [], False
         items = _extract(text, url, cfg)
         comps = []
         for it in items:
@@ -294,10 +330,10 @@ def _discover_one(task: tuple) -> List[Competition]:
             if comp is not None:
                 comps.append(comp)
         log.info("[AI:%s] 发现 %d 条（锚点 %d 个）", name, len(comps), len(anchors))
-        return comps
+        return comps, True
     except Exception as e:  # noqa: BLE001
         log.warning("[AI:%s] 失败: %s", name, e)
-        return []
+        return [], False
 
 
 def _extract(text: str, url: str, cfg: Dict[str, Any]) -> List[dict]:

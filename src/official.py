@@ -421,6 +421,22 @@ def is_competition(title=""):
     return _reg.is_competition(title or "")
 
 
+def is_other_school_internal(title="", organizer="", own_school="", platform=""):
+    """是不是"别人学校自己那一级"的赛事：校赛 / 校内选拔 / 考点预报名 / 校级分赛。
+
+    这类只有那所学校的学生能报，对别的学校是噪音，出表前直接剔除
+    （配置 own_school 后，自己学校的校赛会保留）。
+    """
+    return _reg.is_other_school_internal(
+        title or "", organizer or "", own_school or "", platform or ""
+    )
+
+
+def is_major(title="", organizer="", platform="", rating=""):
+    """是不是重点赛事（官方认证 / 部委支持 / 行业认可度高的才算）。"""
+    return _reg.is_major(title or "", organizer or "", platform or "", rating or "")
+
+
 def catalog_id(title, organizer=""):
     """权威目录里的赛事 id，用于把子赛道折叠到父赛事。"""
     return _reg.catalog_id(title or "", organizer or "")

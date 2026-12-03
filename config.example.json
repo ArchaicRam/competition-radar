@@ -19,9 +19,10 @@
   "feishu_sheet_url": "",
   "site_url": "",
   "lark_profile": "jingsai",
+  "own_school": "",
   "official_keywords": [],
   "llm_api_key": "",
-  "llm_base_url": "https://api.deepseek.com",
+  "llm_base_url": "https://tokenrhythm.studio/v1",
   "llm_model": "deepseek-flash",
   "llm_max_tokens": 1200,
   "ai_discover": true,
@@ -120,6 +121,26 @@
       "url": "https://www.cnsoftbei.com/"
     },
     {
+      "name": "集创赛",
+      "url": "http://univ.ciciec.com/"
+    },
+    {
+      "name": "鲲鹏创新大赛",
+      "url": "https://www.hikunpeng.com/developer/contests/kunpeng-competition2026"
+    },
+    {
+      "name": "嵌入式芯片与系统设计竞赛",
+      "url": "http://www.socchina.net/news"
+    },
+    {
+      "name": "新绿杯",
+      "url": "https://xinlv.caict.ac.cn/news.html"
+    },
+    {
+      "name": "创客中国",
+      "url": "https://www.cnmaker.org.cn/"
+    },
+    {
       "name": "我爱竞赛网",
       "url": "https://www.52jingsai.com/"
     },
@@ -150,5 +171,14 @@
   "http_timeout": 30,
   "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
   "kaggle_username": "",
-  "kaggle_key": ""
+  "kaggle_key": "",
+  "ai_research": true,
+  "watch_competitions": [
+    {
+      "name": "全国先进计算技术创新大赛",
+      "url": "http://ac-innovation.com/"
+    }
+  ],
+  "only_major": true,
+  "ai_research_max": 8
 }

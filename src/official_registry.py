@@ -69,6 +69,10 @@ _NEGATIVE_ORGANIZER = (
     "人才交流中心", "培训中心", "人才服务中心",
 )
 
+# 反面词表的例外：这些单位确实是国家级正规赛的主办/承办方
+# （工信部人才交流中心 = 蓝桥杯、集创赛的主办单位）
+_NEGATIVE_OVERRIDE = ("工业和信息化部人才交流中心",)
+
 # 目录内但主办方是学会：仍按目录走（中国图学学会/中国自动化学会等）
 _ACADEMIC = ("学会", "协会", "研究会", "联合会", "联盟", "专业委员会", "工作委员会")
 
@@ -225,12 +229,16 @@ def organizer_authority(organizer: str = "") -> str:
     """主办方权威度：national / provincial / academic / negative / unknown。
 
     **negative 优先于 national**：部委下属的"人才交流中心""培训中心"这类
-    事业单位（如"工业和信息化部人才交流中心"）挂名发证的赛事，不能因为
-    字符串里含"工业和信息化部"就被当成部委主办。
+    事业单位挂名发证的赛事，不能因为字符串里含"工业和信息化部"就被当成部委主办。
+
+    例外（_NEGATIVE_OVERRIDE）：工信部人才交流中心是**蓝桥杯、集创赛**的实际主办单位，
+    属于部委直属事业单位办的正规赛，不在"挂名发证"之列。
     """
     o = organizer or ""
     if not o:
         return "unknown"
+    if any(k in o for k in _NEGATIVE_OVERRIDE):
+        return "national"
     if any(k in o for k in _NEGATIVE_ORGANIZER):
         return "negative"
     if any(k in o for k in _NATIONAL_AUTHORITY):
@@ -255,6 +263,11 @@ _NON_COMPETITION_KEYS = (
     # —— 培训 / 招募 / 非赛事活动 ——
     "夏令营", "冬令营", "培训班", "训练营报名", "宣讲会", "说明会",
     "招新", "招生",
+    # —— 代办/代写类服务（不是赛事，是卖服务的广告）——
+    # 实测：「2027年美赛（MCM/ICM）辅助报名」是机构代报名服务，
+    # 「竞赛课程辅导」「论文辅导发表」同理，都不该占赛事表一行。
+    "辅助报名", "代报名", "报名辅导", "竞赛辅导", "课程辅导", "论文辅导",
+    "保过", "包过", "代写", "代做",
 )
 
 # "考试"单独判：真赛事名字里几乎不会出现（都是"全国大学生XX竞赛"），
@@ -262,12 +275,23 @@ _NON_COMPETITION_KEYS = (
 # 唯一例外是"竞赛"与"考试"同时出现（如"竞赛考试大纲"），此时保留。
 
 
+# 学术评测/打榜任务：CCKS（知识图谱大会评测）、CCL（计算语言学大会评测）、
+# "XX-Eval 打榜赛" 这类是学术会议组织的**评测任务**，不是学生能"报名参赛、拿奖"的竞赛，
+# 混进总览表只会占位。实测天池上 3 行（2026CCKS系列赛 / 2026CCL系列赛 / CCL25-Eval 打榜赛）。
+# 注意 Eval / CCL / CCKS 用整词边界匹配，别把 "Evaluation""CCLASS" 之类误伤。
+_ACADEMIC_EVAL_RE = re.compile(
+    r"评测|打榜|(?<![A-Za-z])(CCKS|CCL|Eval)(?![A-Za-z])", re.I
+)
+
+
 def is_competition(title: str = "") -> bool:
-    """标题看起来是不是一场竞赛（而非测评/考试/认证/培训）。供 runner 的过滤器调用。"""
+    """标题看起来是不是一场竞赛（而非测评/考试/认证/培训/学术评测任务）。"""
     t = title or ""
     if any(k in t for k in _NON_COMPETITION_KEYS):
         return False
     if "考试" in t and "竞赛" not in t:
+        return False
+    if _ACADEMIC_EVAL_RE.search(t):
         return False
     return True
 
@@ -313,6 +337,10 @@ def _strong_name_match(ev: Dict[str, Any], title: str, alias: str = "") -> bool:
         return False
     core = _core_name(ev)
     if core and core in nt:
+        return True
+    # 反向包含：标题本身就是目录赛事的简称/俗称（"蓝桥杯" ⊂ "蓝桥杯全国软件和信息技术专业人才大赛"）。
+    # AI 补查出来的行标题常常就是这种简称，不认的话会被判成"低"。
+    if core and len(nt) >= 3 and nt in core:
         return True
     cands = [alias] if alias else []
     cands += [ev.get("name") or ""] + list(ev.get("aliases") or [])
@@ -369,6 +397,106 @@ _SCHOOL_ROUND_RE = re.compile(
 def _looks_like_school_event(title: str) -> bool:
     t = (title or "").strip()
     return bool(_SCHOOL_TITLE_RE.match(t)) or bool(_SCHOOL_ROUND_RE.search(t))
+
+
+# ==========================================================================
+# 外校校内赛拦截
+#
+# 背景（用户口径）：总览表只该收"全国/省级/公开可报名"的赛事。
+# 别人学校自己的校赛、校内选拔、校内预报名、考点登记，只有那所学校的学生
+# 能报，对别的学校的社团是纯噪音，不该进表。
+#
+# 实测漏网样例（都是 2026-11 的线上表 / state.json 真实数据）：
+#   · 2027年美国大学生数学建模竞赛福州大学考点预报名（校内登记）  ← 赛氪
+#   · 启元人工智能大赛·北京大学校级分赛                          ← 赛氪
+#   · 启元人工智能大赛·大连理工大学校级分赛                      ← 赛氪
+#   · 江苏大学第三届大学生统计建模大赛                            ← 教务处源
+#   · 2027年美国大学生数学建模竞赛（MCM/ICM）校内选拔赛（湘潭大学）← 教务处源
+#
+# 只降级成「高校赛事」是不够的（那只是换了个类别，行还在表里），必须在出表前删掉。
+# ==========================================================================
+
+# 校名：「大学生」不算校名（否则"全国大学生…"全被当成校赛）
+_SCHOOL_NAME_RE = re.compile(r"[\u4e00-\u9fa5]{2,12}(?:大学(?!生)|学院(?!生)|学校)")
+
+# 校内口径词：和具体校名同时出现，就判定"那是那所学校自己的比赛"
+_SCHOOL_INTERNAL_KEYS = (
+    "校内", "校级", "校赛", "校园赛", "本校", "校选", "学校选拔",
+    "考点", "预报名", "分赛",
+)
+
+# 没有校名时，只有这几个词本身足以说明是校内口径（"校内选拔""校赛通知"）
+_BARE_INTERNAL_KEYS = ("校内", "本校", "校赛", "校园赛", "校级")
+
+# "开放赛"口径：同步赛/重现赛/邀请赛/公开赛是**对外**开放的镜像赛或公开赛，
+# 校名只是主办/出题方，别的学校照样能打（牛客上「海南大学程序设计竞赛（同步赛）」
+# 「北京信息科技大学…（校外同步赛）」都是这类）。出现即不能按校内赛拦。
+_OPEN_MIRROR_KEYS = ("同步赛", "重现赛", "重现", "邀请赛", "公开赛", "开放赛", "校外")
+
+# 全国/省级字样：校名打头但标题里带这些，说明是"那所学校转发/承办的全国赛"，
+# 不是它自己的校赛（例：武汉大学关于组织参加2026年高教社杯全国大学生数学建模竞赛）
+_NATIONAL_SCOPE_RE = re.compile(r"全国|中国|国际|全球|亚洲|省|市|自治区")
+
+
+def schools_in_title(title: str) -> List[str]:
+    """标题里出现的具体校名（去重、保序）。
+
+    正则允许前缀带上「2026年」「第十二届」这类修饰，取到后把这些残留字削掉，
+    免得 `own_school` 比对时拿到的校名是「年北京林业大学」。
+    """
+    out: List[str] = []
+    for m in _SCHOOL_NAME_RE.findall(title or ""):
+        m = m.lstrip("年届第")
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+def is_other_school_internal(
+    title: str = "",
+    organizer: str = "",
+    own_school: str = "",
+    platform: str = "",
+) -> bool:
+    """这条是不是"别人学校自己那一级"的赛事（校赛/校内选拔/考点/校级分赛）。
+
+    判定顺序：
+      1. 标题里出现自己的学校（config.own_school）→ 不是"别人学校的"，放行。
+         校赛对自己社团是有用的（要报名、要选拔）。
+      2. 同步赛/重现赛/邀请赛/公开赛 → 对外开放，放行（校名只是出题方）。
+      3. 标题里有具体校名 + 校内口径词 → 是那个学校自己的比赛，拦。
+      4. 标题以校名开头（允许前面有年份/届次）且没有全国/省级字样 → 校级赛，拦。
+      5. 标题没有校名、但有"校内/校赛/校级"这类口径：
+         来源是 jwc·某校 且那所学校就是自己 → 放行；否则拦。
+         （没配置 own_school 时一律拦：无法证明这条自己能报。）
+
+    注意：只认**具体校名 + 校内口径**，不按"选拔赛/赛区"这类泛词拦。
+    「全国大学生数学建模竞赛福建赛区选拔赛」是省级选拔，必须留下。
+    """
+    t = (title or "").strip()
+    if not t:
+        return False
+    own = (own_school or "").strip()
+    if own and own in t:
+        return False
+    if any(s == own or (own and (own in s or s in own)) for s in schools_in_title(t)):
+        return False
+    if any(k in t for k in _OPEN_MIRROR_KEYS):
+        return False
+
+    named = schools_in_title(t)
+    if named:
+        if any(k in t for k in _SCHOOL_INTERNAL_KEYS):
+            return True
+        if platform.startswith(("nowcoder", "ctftime")):
+            return False          # OJ 赛事天然对外开放，不按"校名打头"拦
+        return bool(_SCHOOL_TITLE_RE.match(t)) and not _NATIONAL_SCOPE_RE.search(t)
+    if any(k in t for k in _BARE_INTERNAL_KEYS):
+        src = ""
+        if (platform or "").startswith("jwc"):
+            src = platform.split("·")[-1].strip()
+        return not (own and src == own)
+    return False
 
 
 def categorize(title: str, organizer: str = "", platform: str = "") -> str:
@@ -519,6 +647,108 @@ def prestige(title: str = "", organizer: str = "", platform: str = "", rating: s
     if r in ("高", "中", "低"):
         return r
     return "中"
+
+
+# ==========================================================================
+# "大比赛"判定（用户口径：小协会/报社/研究会办的项目赛不进总览表）
+#
+# 背景：赛氪这类聚合站上，"中国XX协会/XX研究会/XX报社"主办的项目赛占了绝大多数，
+# 报名费低、含金量低、和"全国大学生数学建模竞赛"这种量级的赛事混在一张表里，
+# 反而让人找不到真正该报的赛。用户的判断标准：**官方认证 / 部委(尤其工信部)支持 /
+# 行业认可度高**才算重点赛事。
+#
+# 判定顺序：目录内或部委主办 → 重点；权威学会/国家级研究机构主办 → 重点；
+# 头部科技企业主办/冠名 → 重点；技术平台自营赛（天池/DF/讯飞/Kaggle/CTFtime）→ 重点。
+# 其余一律不算重点（→ 不进表）。
+# ==========================================================================
+
+# 部委 / 中央群团 / 国家级研究机构 / 权威学会
+_MAJOR_ORGS = (
+    # —— 部委、中央群团、国家级机构 ——
+    "工业和信息化部", "工信部", "教育部", "科学技术部", "科技部",
+    "共青团中央", "中国科协", "中国科学技术协会", "中央网信办",
+    "国家发展改革委", "国家发改委", "人力资源社会保障部", "商务部",
+    "国务院", "中国科学院", "中国工程院", "国家自然科学基金",
+    "中国信息通信研究院", "中国信通院",
+    # —— 计算机/电子/通信领域的权威学会与全国性教育组织 ——
+    "中国计算机学会", "中国电子学会", "中国通信学会", "中国互联网协会",
+    "中国人工智能学会", "中国自动化学会", "中国仪器仪表学会",
+    "中国图像图形学会", "中国中文信息学会", "中国软件行业协会",
+    "中国电子信息行业联合会", "中国电子教育学会", "中国高等教育学会",
+    "全国高等学校计算机教育研究会", "中国学位与研究生教育学会",
+)
+
+# 头部科技企业：主办/冠名即为行业认可（含华为系的计算产业赛事）
+_MAJOR_COMPANIES = (
+    "阿里巴巴", "阿里云", "腾讯", "华为", "百度", "科大讯飞", "字节跳动", "字节",
+    "美团", "京东", "蚂蚁", "微软", "Google", "Kaggle", "大疆", "网易", "小米",
+    "商汤", "旷视", "寒武纪", "中科曙光", "浪潮", "中国移动", "中国电信", "中国联通",
+    "启元实验室", "之江实验室", "北京智源", "上海人工智能实验室",
+)
+
+# 技术平台自营赛：平台本身即背书（与"聚合站转载"不同）。
+# CTFtime 不放进来：它是个"谁都能登记"的全球日历，上面大量个人/小圈子办的
+# 生日赛、校内赛（实测 17 场里 16 场是这种），放行会把重点赛事挤掉。
+# 知名 CTF 交给 _MAJOR_CTF_KEYS 单独认。
+_MAJOR_PLATFORMS = ("tianchi", "datafountain", "xfyun", "kaggle")
+
+# 国际知名 CTF 品牌（CTFtime 上真正值得打的那些）
+# 注意 ASCII 品牌按"整词"匹配（见 _ctf_brand_hit）：裸子串会让 "UofTCTF" 命中 "TCTF"、
+# 让 "Securinets CTF" 命中 "SECCON" 之类，把一票小赛放进来。
+_MAJOR_CTF_KEYS = (
+    "Qiangwang", "强网", "DEF CON", "DEFCON", "HITCON", "Google CTF",
+    "Real World CTF", "XCTF", "0CTF", "TCTF", "BlackHat", "Black Hat",
+    "PlaidCTF", "picoCTF", "SECCON", "Hack.lu", "CSAW",
+)
+
+
+def _ctf_brand_hit(title: str) -> bool:
+    """标题是否命中知名 CTF 品牌（ASCII 品牌要求整词边界）。"""
+    t = title or ""
+    for k in _MAJOR_CTF_KEYS:
+        if k.isascii():
+            if re.search(rf"(?<![A-Za-z0-9]){re.escape(k)}(?![A-Za-z0-9])", t, re.I):
+                return True
+        elif k in t:
+            return True
+    return False
+
+# 标题里出现这些词：不管谁主办，都不算重点赛事（练手赛/答题赛/凑数赛）
+_MAJOR_LOW_TITLE = (
+    "知识竞赛", "答题", "问答", "闯关", "知识科普",
+    "练手", "练习赛", "周赛", "月赛", "入门", "新手", "热身",
+)
+
+
+def is_major(title: str = "", organizer: str = "", platform: str = "", rating: str = "") -> bool:
+    """是不是"重点赛事"（值得进总览表的那种）。
+
+    True 的条件（任一）：
+      · 在高教学会竞赛目录内 / 部委或中央群团主办（is_official）
+      · 国内权威安全赛品牌（强网杯/网鼎杯/长城杯/天网杯）或国际知名 CTF
+      · 主办方是部委、国家级研究机构、计算机/电子/通信领域权威学会
+      · 主办方或赛名含头部科技企业（华为/阿里/腾讯/科大讯飞…）
+      · 天池/DataFountain/讯飞/Kaggle 平台自营赛
+
+    注意：这里**不直接用 prestige()=="低" 一刀切**——"工业和信息化部人才交流中心"
+    这类主办方会被 effective_authority 判成 negative（因为词表里有"人才交流中心"），
+    但集创赛、蓝桥杯正是它主办的。所以只按标题里的练手/答题类词做硬过滤。
+    """
+    t = (title or "").strip()
+    o = (organizer or "").strip()
+    if not t or not is_competition(t):
+        return False
+    if any(k in t for k in _MAJOR_LOW_TITLE):
+        return False
+    if is_official(t, o) or _is_security_brand(t):
+        return True
+    if _ctf_brand_hit(t):
+        return True
+    if any(k in o for k in _MAJOR_ORGS):
+        return True
+    if any(k in o or k in t for k in _MAJOR_COMPANIES):
+        return True
+    return (platform or "").split("·")[0] in _MAJOR_PLATFORMS
 
 
 # ==========================================================================

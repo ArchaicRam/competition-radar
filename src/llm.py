@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""LLM 客户端：OpenAI 兼容 Chat Completions（默认 DeepSeek 官方 API）。
+"""LLM 客户端：OpenAI 兼容 Chat Completions。
 
 配置（config.json）：
-  llm_api_key    必填，DeepSeek 开放平台 API Key（platform.deepseek.com）
-  llm_base_url   默认 https://api.deepseek.com（官方地址；不要带 /v1，本模块自己拼 /chat/completions）
-  llm_model      默认 deepseek-flash（官方现有：deepseek-flash / deepseek-v4-pro）
+  llm_api_key    必填，OpenAI 兼容网关的 Key
+  llm_base_url   默认 https://tokenrhythm.studio/v1（**要带 /v1**，本模块自己拼 /chat/completions）
+  llm_model      默认 deepseek-flash（该网关另有 deepseek-v4-pro-0813 / glm-5.3 / kimi-k3 等）
 
-注意：老配置里若是智谱的 https://open.bigmodel.cn/api/coding/paas/v4 + glm-5.3-flash，
-换成 DeepSeek 官方时必须同时改 base_url 和 model，只改 key 会 404。
+注意：换服务商时 **base_url 和 model 必须一起改**，只改 key 会 404/401。
+（DeepSeek 官方地址是 https://api.deepseek.com，那种写法不要带 /v1。）
 """
 from __future__ import annotations
 

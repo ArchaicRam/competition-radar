@@ -16,6 +16,7 @@ class_id 只取计算机相关 7 类（数学建模/程序设计/机器人/电�
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import datetime
 from typing import List, Optional
@@ -23,6 +24,8 @@ from typing import List, Optional
 from .. import http
 from ..models import Competition
 from .base import BaseFetcher
+
+log = logging.getLogger("saikr")
 
 API = "https://apiv4buffer.saikr.com/api/pc/contest/lists"
 PAGE_BASE = "https://www.saikr.com/"
@@ -45,31 +48,75 @@ _PROMO_PREFIX = re.compile(r"^(?:【[^】]*】\s*)+")
 class SaikrFetcher(BaseFetcher):
     platform = "saikr"
 
-    def fetch(self, pages: int = 3, limit: int = 20) -> List[Competition]:
+    def fetch(self, pages: int = 0, limit: int = 20) -> List[Competition]:
+        """按类目分别翻页，而不是把 7 个类目塞进一次查询。
+
+        为什么必须按类目（实测结论，2026-12）：
+          接口按「报名截止」倒序返回，所以**每一类自己的在办赛事都在该类的第 1 页**；
+          而 `class_id=1|2|4|5|6|34|1006` 的合查询是把 7 类混在一起按同一顺序排，
+          取前 60 条（3 页）会按类目比例截断 —— 实测合查询只拿到 52 场在办，
+          而逐类翻页拿到 58 场，**少掉的 6 场就在被截断的那几类里**。
+
+        代价：逐类请求变多（7 类 × 最多 3 页），但每类都提前止损——
+        某页一条没过截止的，说明该类后面全是历史赛事，直接跳出该类（实测第 3 页起 100% 已结束）。
+        """
+        class_ids = self._class_ids()
+        per_class = int(pages or self.cfg.get("saikr_pages", 3) or 3)
         out: List[Competition] = []
         seen = set()
-        for page in range(1, pages + 1):
-            url = f"{API}?page={page}&limit={limit}&class_id={CLASS_IDS}"
-            status, raw, _hdrs = http.get(
-                url,
-                headers=self._headers({"Accept": "application/json",
-                                       "Referer": "https://www.saikr.com/"}),
-                timeout=self._timeout(),
-            )
-            if status != 200:
-                raise RuntimeError(f"赛氪列表接口返回 HTTP {status}")
-            data = json.loads(raw.decode("utf-8", "ignore"))
-            rows = (data.get("data") or {}).get("list") if isinstance(data, dict) else None
-            if not isinstance(rows, list):
-                raise RuntimeError(f"赛氪列表接口响应结构异常: {type(data).__name__}")
-            for row in rows:
-                c = self._convert(row)
-                if c is not None and c.key not in seen:
-                    seen.add(c.key)
-                    out.append(c)
-            if len(rows) < limit:
-                break  # 最后一页
+        today = datetime.now().strftime("%Y-%m-%d")
+
+        for cid in class_ids:
+            dead_pages = 0
+            for page in range(1, per_class + 1):
+                url = f"{API}?page={page}&limit={limit}&class_id={cid}"
+                status, raw, _hdrs = http.get(
+                    url,
+                    headers=self._headers({"Accept": "application/json",
+                                           "Referer": "https://www.saikr.com/"}),
+                    timeout=self._timeout(),
+                )
+                if status != 200:
+                    raise RuntimeError(f"赛氪列表接口返回 HTTP {status}")
+                data = json.loads(raw.decode("utf-8", "ignore"))
+                rows = (data.get("data") or {}).get("list") if isinstance(data, dict) else None
+                if not isinstance(rows, list):
+                    raise RuntimeError(f"赛氪列表接口响应结构异常: {type(data).__name__}")
+
+                alive = 0
+                for row in rows:
+                    c = self._convert(row)
+                    if c is None:
+                        continue
+                    if (c.deadline or "") >= today:
+                        alive += 1
+                    if c.key not in seen:
+                        seen.add(c.key)
+                        out.append(c)
+
+                if len(rows) < limit:
+                    break                      # 该类最后一页
+                # 该类这一页已经全是历史赛事 → 后面只会更旧，不用再翻
+                dead_pages = dead_pages + 1 if alive == 0 else 0
+                if dead_pages >= 2:
+                    break
+        log.info("[saikr] %d 类 × 每类≤%d 页 → %d 条", len(class_ids), per_class, len(out))
         return out
+
+    def _class_ids(self) -> List[str]:
+        """要抓的类目。默认 7 个计算机相关类；config.saikr_class_ids 可覆盖。
+
+        实测全部类目约 36 个，多出来的大多是英语/艺术/医学/体育/知识竞赛，
+        扩类只会灌进"诗词朗诵""宪法知识"这类噪音（见 README 数据质量一节），
+        所以默认只留技术类；要扩就自己填。
+        """
+        raw = self.cfg.get("saikr_class_ids")
+        if isinstance(raw, (list, tuple)) and raw:
+            return [str(x).strip() for x in raw if str(x).strip()]
+        if isinstance(raw, str) and raw.strip():
+            return [s.strip() for s in raw.split("|") or raw.split(",") if s.strip()]
+        return CLASS_IDS.split("|")
+
 
     def _convert(self, row: dict) -> Optional[Competition]:
         cid = str(row.get("contest_id") or "").strip()

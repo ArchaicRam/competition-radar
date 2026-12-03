@@ -46,10 +46,17 @@ python run_daily.py --export-csv
 | `excel_link` | 可选：Excel 的在线下载链接（如 GitHub raw 链接），配置后在卡片里显示可点链接 |
 | `feishu_sheet_url` | 可选：**飞书在线表格** URL，配置后每天自动同步到该表，卡片里显示"查看在线表格"链接 |
 | `lark_profile` | lark-cli 的应用 profile 名（默认 `jingsai`，即"赛探"应用） |
+| `own_school` | 自己学校的名字（如 `"XX大学"`）。留空 = 所有"校内赛/校级分赛/考点预报名"一律剔除；填了则**本校**校赛保留 |
+| `only_major` | `true`（默认）：只收"官方认证 / 部委（尤其工信部）支持 / 行业认可度高"的重点赛事；小协会、研究会、报社办的项目赛不进表 |
+| `ai_research` | `true`：官网抓不到正文的重点赛事（SPA/反爬），让 LLM 回忆官网、再由代码验活，补一条"指路行" |
+| `watch_competitions` | 点名要盯的重点赛事名列表，如 `["全国先进计算技术创新大赛"]`（配合 `ai_research`） |
+| `ai_research_max` | 单轮最多补查几个（默认 8，防止 LLM 推理把 CI 超时吃光） |
+| `saikr_pages` | 赛氪**每个类目**翻几页（默认 3，某页全是历史赛事会提前停） |
+| `saikr_class_ids` | 赛氪类目白名单，默认 `1|2|4|5|6|34|1006`（数学建模/程序设计/机器人/电子自动化/计算机&信息技术/大数据/AI） |
 | `official_keywords` | 可选：覆盖"教育部认定赛事"识别关键词（默认内置常见 A 类赛事名单） |
-| `llm_api_key` | **DeepSeek 官方 API Key**（platform.deepseek.com 获取），AI 情报员/日报解读的开关；留空则 AI 模块全部跳过 |
-| `llm_base_url` | 默认 DeepSeek 官方 `https://api.deepseek.com`（不要带 `/v1`），其它 OpenAI 兼容服务可改 |
-| `llm_model` | 默认 `deepseek-flash`（官方现有 `deepseek-flash` / `deepseek-v4-pro`）。deepseek-flash 是**推理模型**，会先输出思维链，`llm_max_tokens` 需留足（默认 3000） |
+| `llm_api_key` | **OpenAI 兼容**的 LLM API Key（当前用 `tokenrhythm.studio` 网关，见下） |
+| `llm_base_url` | 默认 `https://tokenrhythm.studio/v1`（**要带 `/v1`**；换成 DeepSeek 官方则填 `https://api.deepseek.com`，不要带 `/v1`）。换服务商时 **base_url 和 model 必须一起改**，只改 key 会 404 |
+| `llm_model` | 默认 `deepseek-flash`（该网关另有 `deepseek-v4-pro-0813` / `glm-5.3` / `kimi-k3` 等）。推理模型会先输出思维链，`llm_max_tokens` 需留足 |
 | `ai_discover` | `true`：启用"AI 情报员"，扫描 `seed_sources` 非接口型来源 |
 | `ai_digest` | `true`：启用"AI 今日看点"，卡片里多一段当日解读 |
 | `seed_sources` | AI 情报员的种子源列表 `[{"name":"站点名","url":"页面地址"}]`，可随意增删（官网公告/聚合站/揭榜挂帅页/高校就业网都行） |
@@ -131,6 +138,20 @@ python run_daily.py --export-csv     # 导出台账 data/competitions.csv（Exce
    - 种子源在 `seed_sources` 里随意增删，任何能打开的公告页都能当种子。
 2. **AI 今日看点（ai_digest）**：每天把当日新增写成 ≤130 字的"今日看点"
    （最值得关注的、类型分布、给社团的建议），显示在卡片顶部。
+3. **AI 补查（ai_research，需 llm_api_key）**：有些**很重要的官网抓不到正文**
+   （纯 JS 渲染的 SPA、WAF 拦截），例如：
+   全国先进计算技术创新大赛（ac-innovation.com，正文 8 个字符）、蓝桥杯（dasai.lanqiao.cn）、
+   百度之星（star.baidu.com）、系统能力大赛（compiler.educg.net）、CCF（ccf.org.cn）。
+   这些种子每天空跑。现在的做法是：
+   - 抓不到正文的种子 + `watch_competitions` 里点名的赛事，交给 LLM 回忆官网与主办方；
+   - **LLM 只负责"想起来"，代码负责验真**：真的 GET 一次那个 URL，HTTP 200 且页面里
+     确实出现赛事名（原文或 `<title>`）才收，验不过直接丢；
+   - 补出来的行标"来源 = AI补查"、"依据"列写明"官网正文抓不到、链接已验活、报名时间以官网为准"，
+     **绝不写 LLM 报的日期**（那等于拿猜测当情报）。
+
+> **只收重点赛事（only_major，默认开）**：总览表只放「高教学会目录内 / 部委（尤其工信部）支持 /
+> 权威学会 / 头部企业 / 平台自营赛」，小协会、研究会、报社办的项目赛一律不进表
+> ——它们大多是靠报名费活着，报了也没用。自己学校的校赛用 `own_school` 单独放行。
 
 > 抓取依然全在本地/CI 执行；LLM 只负责"读页面+提炼"和"写看点"两件事。
 > AI 发现的结果是线索，不是权威信息，报名前请以原链接页面为准。
@@ -225,7 +246,7 @@ python run_daily.py --export-csv     # 导出台账 data/competitions.csv（Exce
 | **Kaggle** kaggle.com | 官方 API v1 `/api/v1/competitions/list` | **需要 Kaggle 账号**：kaggle.com -> Settings -> API -> Create New Token，把 username/key 填入配置；未配置则自动跳过 |
 | **牛客** nowcoder.com | 全网 OJ 比赛日历官方接口 `/acm/calendar/contest` | 稳定；含牛客周赛/挑战赛 + AtCoder/Codeforces/LeetCode 等算法赛 |
 | **CTFtime** ctftime.org | 官方 API `/api/v1/events` | 全球 CTF 赛事日历（含国内强网杯/XCTF 分站赛等登记赛事）；deadline 为比赛结束日，报名以官网为准 |
-| **赛氪** saikr.com | — | **暂未接入**：前端为 SPA 且竞赛列表接口未公开，可手动浏览 [saikr.com/contests](https://www.saikr.com/contests) |
+| **赛氪** saikr.com | 官方接口 `GET apiv4buffer.saikr.com/api/pc/contest/lists` | **按类目分别翻页**（7 个技术类，每类最多 3 页，某页全是历史赛事即停）。接口按报名截止倒序，所以单类第 1 页就是在办赛事；把 7 类塞进一次查询会被 60 条截断丢掉尾部类目（实测少 6 场） |
 
 ### 飞书机器人怎么建（不需要在开放平台发布任何版本）
 
@@ -317,7 +338,8 @@ Register-ScheduledTask -TaskName "竞赛情报-每日扫描" -Action $action -Tr
 
 - 天池反爬较严：在云服务器/数据中心 IP 上可能 403（自动跳过、不算失败），家庭宽带一般正常
 - Kaggle 需要账号配置；不配就自动跳过
-- 赛氪接口未公开，暂未接入；其内容以数学建模/英语/创新创业等综合竞赛为主，与"计算机企业赛"定位重叠度低
+- **赛氪接口随平台改版可能失效**；其内容以数学建模/英语/创新创业等综合竞赛为主，含金量参差，
+  由 `only_major`（默认开）统一把关，只留权威学会/部委/大厂那部分
 - **飞书"自定义机器人"（webhook）不能直接发送文件**（API 实测 `msg type file not support`）。
   已用**飞书在线表格 + 卡片链接**方案替代（群成员点链接查看/筛选/排序），
   本地 Excel 台账仍每日生成；若确实需要把文件发进群，需走自建应用上传文件接口
